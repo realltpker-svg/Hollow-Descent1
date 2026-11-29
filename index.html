@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Hollow Descent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b0912" />
+    <meta name="description" content="HOLLOW DESCENT — A dark fantasy mobile action RPG. Descend. Fight. Ascend." />
+    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>HOLLOW DESCENT</title>
+    <style>
+      html, body { background: #0b0912; margin: 0; }
+      #boot-splash {
+        position: fixed; inset: 0; display: grid; place-items: center;
+        background: #0b0912; color: #c4a574; font-family: Georgia, serif;
+        z-index: 100; transition: opacity 0.4s;
+      }
+      #boot-splash .mark {
+        width: 64px; height: 64px; margin: 0 auto 16px;
+        background: conic-gradient(from 210deg, #3a2a18, #c4a574, #2a1a10, #8a7040, #3a2a18);
+        clip-path: polygon(50% 0%, 85% 25%, 85% 75%, 50% 100%, 15% 75%, 15% 25%);
+      }
+      #boot-splash h1 {
+        letter-spacing: 0.2em; font-size: 22px; margin: 0; text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="boot-splash">
+      <div>
+        <div class="mark"></div>
+        <h1>HOLLOW DESCENT</h1>
+      </div>
+    </div>
+    <div id="game-root"></div>
+    <script type="module" src="/src/main.ts"></script>
+    <script>
+      window.addEventListener('load', () => {
+        const s = document.getElementById('boot-splash');
+        if (s) { s.style.opacity = '0'; setTimeout(() => s.remove(), 450); }
+      });
+    </script>
+  </body>
+</html>
