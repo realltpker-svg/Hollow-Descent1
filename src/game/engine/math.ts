@@ -54,7 +54,9 @@ export function pointInArc(
   const dx = px - ox;
   const dy = py - oy;
   const d = Math.hypot(dx, dy);
-  if (d > range + pr || d < 4) return false;
+  // Allow point-blank hits (overlap) — previously d < 4 rejected close targets and felt broken
+  if (d > range + pr) return false;
+  if (d <= pr + 10) return true;
   const ang = Math.atan2(dy, dx);
-  return Math.abs(angDiff(facing, ang)) <= arc * 0.5;
+  return Math.abs(angDiff(facing, ang)) <= arc * 0.5 + 0.08;
 }

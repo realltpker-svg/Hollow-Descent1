@@ -7,7 +7,7 @@ import { worldToScreen } from './math';
 import type { VFX } from '../vfx/Particles';
 import type { Dungeon, Tile } from '../world/Dungeon';
 import { getTileEntries } from '../world/Dungeon';
-import type { ItemDef } from '../types';
+import type { WorldDrop } from '../types';
 
 export class Renderer {
   canvas: HTMLCanvasElement;
@@ -39,7 +39,8 @@ export class Renderer {
   }
 
   follow(x: number, y: number, dt: number) {
-    const lerp = 1 - Math.pow(0.001, dt);
+    // Slightly snappier follow so movement feels locked to the camera
+    const lerp = 1 - Math.pow(0.00035, dt);
     this.camX += (x - this.camX) * lerp;
     this.camY += (y - this.camY) * lerp;
   }
@@ -55,7 +56,7 @@ export class Renderer {
     boss: BoneKing | null;
     vfx: VFX;
     input: Input;
-    drops: { x: number; y: number; item: ItemDef; life: number }[];
+    drops: WorldDrop[];
     chests: { x: number; y: number; opened: boolean }[];
     roomName: string;
     shakeEnabled: boolean;
@@ -961,26 +962,78 @@ export class Renderer {
     }
   }
 
-  private drawDrops(drops: { x: number; y: number; item: ItemDef; life: number }[], time: number) {
+  private drawDrops(drops: WorldDrop[], time: number) {
     const { ctx } = this;
     for (const d of drops) {
       const s = this.s(d.x, d.y);
-      const col = RARITY_COLOR[d.item.rarity];
-      const bob = Math.sin(time * 4 + d.x) * 3;
-      const g = ctx.createRadialGradient(s.x, s.y + bob, 2, s.x, s.y + bob, 22);
+      const bob = Math.sin(d.bob + time * 3) * 4;
+      let col = '#9aa3b2';
+      let label = '';
+      if (d.kind === 'gear' && d.item) {
+        col = RARITY_COLOR[d.item.rarity];
+        label = d.item.rarity === 'legendary' ? '★' : d.item.rarity === 'rare' ? '◆' : '■';
+      } else if (d.kind === 'gold') {
+        col = '#ffd700';
+        label = '◈';
+      } else if (d.kind === 'potion') {
+        col = '#e05070';
+        label = '+';
+      }
+      const pulse = 18 + Math.sin(time * 5 + d.bob) * 3;
+      const g = ctx.createRadialGradient(s.x, s.y + bob, 2, s.x, s.y + bob, pulse + 8);
       g.addColorStop(0, col);
+      g.addColorStop(0.45, col + '88');
       g.addColorStop(1, 'transparent');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(s.x, s.y + bob, 22, 0, Math.PI * 2);
+      ctx.arc(s.x, s.y + bob, pulse + 8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.roundRect(s.x - 7, s.y - 7 + bob, 14, 14, 2);
-      ctx.fill();
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+
+      if (d.kind === 'potion') {
+        ctx.fillStyle = '#8a2030';
+        ctx.beginPath();
+        ctx.roundRect(s.x - 6, s.y - 10 + bob, 12, 16, 3);
+        ctx.fill();
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.roundRect(s.x - 5, s.y - 4 + bob, 10, 8, 2);
+        ctx.fill();
+        ctx.fillStyle = '#c4a574';
+        ctx.fillRect(s.x - 3, s.y - 12 + bob, 6, 3);
+      } else if (d.kind === 'gold') {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y + bob, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff6c0';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.roundRect(s.x - 8, s.y - 8 + bob, 16, 16, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      if (label) {
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 10px Cinzel, Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, s.x, s.y + bob + (d.kind === 'potion' ? 2 : 0));
+      }
+
+      // Nameplate for gear so loot is obvious
+      if (d.kind === 'gear' && d.item) {
+        ctx.font = '10px Cinzel, Georgia, serif';
+        ctx.fillStyle = col;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(d.item.name, s.x, s.y + bob - 14);
+      }
     }
   }
 
@@ -1152,6 +1205,7 @@ export class Renderer {
     btn(layout.dodge, 'DODGE', 'rgba(120,180,220,0.7)');
     btn(layout.ability, w.abilityName.slice(0, 4).toUpperCase(), 'rgba(180,140,255,0.7)', player.abilityCd / w.abilityCooldown);
     btn(layout.block, 'BLOCK', player.blocking ? 'rgba(255,255,255,0.9)' : 'rgba(140,160,200,0.7)');
+    if (layout.potion) btn(layout.potion, 'HP', 'rgba(224,80,112,0.85)');
   }
 }
 

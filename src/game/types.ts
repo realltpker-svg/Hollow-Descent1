@@ -103,6 +103,21 @@ export interface ComboStage {
   hitstop: number;
 }
 
+export type DropKind = 'gear' | 'gold' | 'potion';
+
+export interface WorldDrop {
+  x: number;
+  y: number;
+  kind: DropKind;
+  item?: ItemDef;
+  amount?: number;
+  life: number;
+  vx: number;
+  vy: number;
+  magnetDelay: number;
+  bob: number;
+}
+
 export interface SaveData {
   version: number;
   attributes: Attributes;
@@ -114,6 +129,8 @@ export interface SaveData {
   scraps: number;
   inventory: ItemDef[];
   equipped: Partial<Record<EquipSlot, string | null>>;
+  /** Health potions carried between runs */
+  potions: number;
   maxDifficulty: number;
   bossKills: number;
   bestTimeMs: number;

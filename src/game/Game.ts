@@ -1,15 +1,15 @@
 import { AudioManager } from './audio/AudioManager';
-import { WEAPONS } from './constants';
+import { START_POTIONS, WEAPONS } from './constants';
 import { Input } from './engine/Input';
 import { Renderer } from './engine/Renderer';
-import { dist, rand } from './engine/math';
+import { chance, dist, norm, rand, randInt } from './engine/math';
 import { BoneKing, createBossAdds } from './entities/Boss';
 import { Enemy } from './entities/Enemy';
 import { Player } from './entities/Player';
 import { applyUpgrade, bossLoot, generateItem, starterWeapon } from './items/ItemGen';
 import { computeStats, grantXp, xpForKill } from './items/Stats';
 import { findItem, loadSave, persistSave, resetSave } from './save/SaveSystem';
-import type { Attributes, EquipSlot, GameScreen, ItemDef, SaveData, WeaponType } from './types';
+import type { Attributes, EquipSlot, GameScreen, ItemDef, SaveData, WeaponType, WorldDrop } from './types';
 import { UI } from './ui/UI';
 import { VFX } from './vfx/Particles';
 import {
@@ -35,7 +35,7 @@ export class Game {
   enemies: Enemy[] = [];
   boss: BoneKing | null = null;
   dungeon: Dungeon | null = null;
-  drops: { x: number; y: number; item: ItemDef; life: number }[] = [];
+  drops: WorldDrop[] = [];
   spawnedRooms = new Set<number>();
   difficulty = 1;
   runGold = 0;
@@ -70,7 +70,6 @@ export class Game {
     window.addEventListener('resize', () => this.resize());
     window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 200));
 
-    // Unlock audio on first gesture
     const unlock = () => {
       void this.audio.unlock();
       window.removeEventListener('pointerdown', unlock);
@@ -84,6 +83,7 @@ export class Game {
   }
 
   private ensureStarter() {
+    let dirty = false;
     if (this.save.inventory.length === 0) {
       const w = starterWeapon();
       this.save.inventory.push(w);
@@ -91,15 +91,24 @@ export class Game {
       const body = generateItem({ slot: 'body', level: 1, rarity: 'common' });
       this.save.inventory.push(body);
       this.save.equipped.body = body.id;
-      persistSave(this.save);
+      dirty = true;
     } else if (!this.save.equipped.body) {
-      // Older saves: auto-equip first body piece if present
       const body = this.save.inventory.find((i) => i.slot === 'body');
       if (body) {
         this.save.equipped.body = body.id;
-        persistSave(this.save);
+        dirty = true;
       }
     }
+    if (typeof this.save.potions !== 'number') {
+      this.save.potions = START_POTIONS;
+      dirty = true;
+    }
+    // One-time grant if somehow drained to 0 on a fresh-feeling save
+    if (this.save.totalRuns === 0 && this.save.potions < START_POTIONS) {
+      this.save.potions = START_POTIONS;
+      dirty = true;
+    }
+    if (dirty) persistSave(this.save);
   }
 
   private wireUI() {
@@ -137,6 +146,7 @@ export class Game {
         this.audio.setSettings(this.save.settings);
         this.setScreen('main');
       },
+      onUsePotion: () => this.tryUsePotion(),
     });
   }
 
@@ -233,7 +243,7 @@ export class Game {
   }
 
   private unequip(slot: EquipSlot) {
-    if (slot === 'weapon') return; // always keep a weapon conceptually — allow unequip but keep last
+    if (slot === 'weapon') return;
     this.save.equipped[slot] = null;
     persistSave(this.save);
     this.ui.updateSave(this.save);
@@ -280,11 +290,10 @@ export class Game {
     this.ui.updateSave(this.save);
     this.ui.render();
     this.audio.forge();
-    this.vfx.burst(0, 0, '#ffb347', 8); // decorative
+    this.vfx.burst(0, 0, '#ffb347', 8);
   }
 
   private setWeaponType(w: WeaponType) {
-    // If player has a weapon of that type equipped or in inventory, prefer it; else spawn temp stance via creating item
     let item = this.save.inventory.find((i) => i.slot === 'weapon' && i.weaponType === w);
     if (!item) {
       item = generateItem({ slot: 'weapon', weaponType: w, level: this.save.level, rarity: 'common' });
@@ -302,7 +311,9 @@ export class Game {
     this.save.gold += this.runGold;
     this.save.scraps += this.runScraps;
     for (const loot of this.pendingLoot) {
-      this.save.inventory.push(loot);
+      if (!this.save.inventory.some((i) => i.id === loot.id)) {
+        this.save.inventory.push(loot);
+      }
     }
     this.runGold = 0;
     this.runScraps = 0;
@@ -341,12 +352,12 @@ export class Game {
       return;
     }
 
+    // Soft hitstop — slow the world instead of hard-freezing (felt glitchy)
     const frozen = this.vfx.update(dt);
-    const simDt = frozen ? 0 : dt;
+    const simDt = frozen ? dt * 0.22 : dt;
 
     const blocked = (x: number, y: number, r: number) => isBlocked(this.dungeon!, x, y, r);
 
-    // Refresh player stats when gear/attrs change
     const gearKey = JSON.stringify(this.save.equipped) + this.save.level + JSON.stringify(this.save.attributes);
     if (gearKey !== this.lastGearKey) {
       this.lastGearKey = gearKey;
@@ -359,9 +370,10 @@ export class Game {
     const weaponItem = findItem(this.save, this.save.equipped.weapon);
     if (weaponItem?.weaponType) this.player.weapon = weaponItem.weaponType;
 
-    // Player combat
     if (simDt > 0) {
-      const hitEvents = this.player.update(simDt, this.input, this.livingEnemies(), blocked, this.audio);
+      // Player always gets fuller control during soft hitstop
+      const playerDt = frozen ? dt * 0.55 : simDt;
+      const hitEvents = this.player.update(playerDt, this.input, this.livingEnemies(), blocked, this.audio);
       for (const ev of hitEvents) {
         const res = ev.target.applyPlayerDamage(ev.damage, ev.knock, ev.stagger, ev.kind);
         this.vfx.blood(ev.target.x, ev.target.y);
@@ -374,18 +386,22 @@ export class Game {
           this.vfx.floatText(ev.target.x, ev.target.y - 16, `${Math.round(ev.damage)}`, '#f0e6d8');
         }
         this.vfx.addHitstop(ev.hitstop);
-        this.vfx.addShake(ev.kind === 'heavy' || ev.kind === 'counter' ? 0.35 : ev.crit ? 0.25 : 0.12);
+        this.vfx.addShake(ev.kind === 'heavy' || ev.kind === 'counter' ? 0.28 : ev.crit ? 0.2 : 0.1);
         if (ev.kind === 'ability' && this.player.weapon === 'greatsword') this.vfx.slam(this.player.x, this.player.y);
 
         if (res.killed) this.onEnemyKilled(ev.target);
       }
 
-      // Interact chests / loot
-      if (this.input.consumeInteract() || this.input.attackPressed) {
+      // Chests: E only (attack no longer opens chests mid-swing)
+      if (this.input.consumeInteract()) {
         this.tryInteract();
       }
 
-      // Enemies
+      if (this.input.potionPressed) {
+        this.input.consumePotion();
+        this.tryUsePotion();
+      }
+
       const living = this.enemies.filter((e) => !e.dead);
       for (const e of living) {
         const atk = e.update(simDt, this.player, blocked, living, this.audio);
@@ -397,12 +413,11 @@ export class Game {
             e.attackPhase = 'none';
           } else if (res.dealt > 0 && this.save.settings.damageNumbers) {
             this.vfx.floatText(this.player.x, this.player.y - 24, `${res.dealt}`, '#ff6b6b');
-            this.vfx.addShake(0.2);
+            this.vfx.addShake(0.18);
           }
         }
       }
 
-      // Boss
       if (this.boss) {
         if (!this.boss.dead) {
           const batk = this.boss.update(simDt, this.player, blocked, living, this.audio);
@@ -418,29 +433,26 @@ export class Game {
               this.boss.setState('stagger', 0.7);
               this.boss.attackPhase = 'none';
             } else if (res.dealt > 0) {
-              this.vfx.addShake(0.35);
+              this.vfx.addShake(0.3);
             }
           }
           const sw = this.boss.checkShockwaveHit(this.player);
           if (sw) {
             this.player.receiveHit(sw.damage, sw.knock, sw.stagger, this.audio);
-            this.vfx.addShake(0.4);
+            this.vfx.addShake(0.35);
           }
         } else {
           this.boss.defeatedT += simDt;
         }
       }
 
-      // Torch embers
       if (Math.random() < 0.3) {
         const room = roomAt(this.dungeon, this.player.x, this.player.y);
         if (room) this.vfx.torchEmber(room.x + 40, room.y + 40);
       }
 
-      // Pickup loot
-      this.pickupLoot(simDt);
+      this.pickupLoot(playerDt);
 
-      // Room transitions / spawn
       const room = roomAt(this.dungeon, this.player.x, this.player.y);
       if (room) {
         this.lastRoomName = room.name;
@@ -477,6 +489,19 @@ export class Game {
     return list;
   }
 
+  private spawnDrop(partial: Omit<WorldDrop, 'vx' | 'vy' | 'magnetDelay' | 'bob' | 'life'> & { life?: number }) {
+    const a = rand(0, Math.PI * 2);
+    const speed = rand(40, 110);
+    this.drops.push({
+      ...partial,
+      life: partial.life ?? 55,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed,
+      magnetDelay: 0.45,
+      bob: rand(0, Math.PI * 2),
+    });
+  }
+
   private onEnemyKilled(e: Enemy) {
     this.vfx.death(e.x, e.y, e.profile?.color ?? '#c8c2b4');
     this.audio.hit(true, false);
@@ -486,19 +511,32 @@ export class Game {
       this.vfx.levelUp(this.player!.x, this.player!.y);
       this.audio.levelUp();
     }
-    this.runGold += e.goldValue + Math.round(rand(0, this.difficulty * 4));
+    const goldAmt = e.goldValue + Math.round(rand(0, this.difficulty * 4));
     this.runScraps += Math.round(rand(0, 2));
 
-    // Loot drop chance
-    if (Math.random() < 0.22 + this.difficulty * 0.03) {
+    // Always spill some gold pickup
+    this.spawnDrop({
+      x: e.x, y: e.y, kind: 'gold', amount: goldAmt, life: 40,
+    });
+    this.vfx.loot(e.x, e.y, '#ffd700');
+
+    // Gear drop — much more reliable
+    if (chance(0.38 + this.difficulty * 0.04)) {
       const item = generateItem({
         level: this.save.level,
         difficulty: this.difficulty,
       });
-      this.drops.push({ x: e.x, y: e.y, item, life: 45 });
+      this.spawnDrop({ x: e.x, y: e.y, kind: 'gear', item, life: 70 });
       this.vfx.loot(e.x, e.y, item.rarity === 'legendary' ? '#ffb347' : item.rarity === 'rare' ? '#4ea1ff' : '#9aa3b2');
       this.audio.loot(item.rarity);
     }
+
+    // Potion drop
+    if (chance(0.18 + this.difficulty * 0.02)) {
+      this.spawnDrop({ x: e.x, y: e.y, kind: 'potion', amount: 1, life: 55 });
+      this.vfx.loot(e.x, e.y, '#e05070');
+    }
+
     persistSave(this.save);
   }
 
@@ -510,12 +548,14 @@ export class Game {
     grantXp(this.save, xpForKill(30, this.difficulty));
     this.runGold += 150 + this.difficulty * 40;
     this.runScraps += 15 + this.difficulty * 5;
+    this.save.potions += 2;
     const loot = bossLoot(this.save.level, this.difficulty);
     for (const item of loot) {
       this.vfx.loot(this.boss.x, this.boss.y, '#ffb347');
       this.audio.loot(item.rarity);
+      this.save.inventory.push(item);
     }
-    this.pendingLoot.push(...loot);
+    this.pendingLoot = [];
 
     this.save.bossKills += 1;
     if (this.difficulty >= this.save.maxDifficulty) {
@@ -533,15 +573,22 @@ export class Game {
     if (!this.player || !this.dungeon) return;
     for (const c of this.dungeon.chests) {
       if (c.opened) continue;
-      if (dist(this.player.pos, c) < 40) {
+      if (dist(this.player.pos, c) < 48) {
         c.opened = true;
         const item = generateItem({
           level: this.save.level,
           difficulty: this.difficulty,
-          rarity: Math.random() < 0.15 ? 'rare' : undefined,
+          rarity: Math.random() < 0.2 ? 'rare' : undefined,
         });
-        this.drops.push({ x: c.x, y: c.y - 10, item, life: 60 });
-        this.runGold += 20 + this.difficulty * 8;
+        this.spawnDrop({ x: c.x, y: c.y - 10, kind: 'gear', item, life: 80 });
+        this.spawnDrop({
+          x: c.x, y: c.y, kind: 'gold',
+          amount: 20 + this.difficulty * 8 + randInt(0, 15),
+          life: 50,
+        });
+        if (chance(0.55)) {
+          this.spawnDrop({ x: c.x, y: c.y, kind: 'potion', amount: 1, life: 60 });
+        }
         this.vfx.loot(c.x, c.y, '#ffd700');
         this.audio.loot(item.rarity);
         break;
@@ -549,18 +596,83 @@ export class Game {
     }
   }
 
+  private tryUsePotion() {
+    if (!this.player || this.screen !== 'playing') return;
+    if (this.save.potions <= 0) {
+      this.vfx.floatText(this.player.x, this.player.y - 28, 'No potions', '#8a8070', 0.85);
+      return;
+    }
+    const res = this.player.usePotion();
+    if (!res) {
+      if (this.player.hp >= this.player.maxHp) {
+        this.vfx.floatText(this.player.x, this.player.y - 28, 'Full HP', '#8a8070', 0.85);
+      }
+      return;
+    }
+    this.save.potions -= 1;
+    this.vfx.floatText(this.player.x, this.player.y - 30, `+${res.healed} HP`, '#6dca8c', 1.1);
+    this.vfx.ring(this.player.x, this.player.y, '#e05070', 40);
+    this.vfx.burst(this.player.x, this.player.y, '#e07090', 10, 70, 2.5);
+    this.audio.ui();
+    persistSave(this.save);
+    this.ui.updateSave(this.save);
+  }
+
   private pickupLoot(dt: number) {
     if (!this.player) return;
     for (const d of this.drops) {
       d.life -= dt;
-      if (dist(this.player.pos, d) < 36) {
-        this.pendingLoot.push(d.item);
-        this.vfx.floatText(d.x, d.y, d.item.name, d.item.rarity === 'legendary' ? '#ffb347' : '#e8e0d0', 0.9);
-        this.audio.loot(d.item.rarity);
+      d.bob += dt * 4;
+      d.magnetDelay = Math.max(0, d.magnetDelay - dt);
+
+      // Arc bounce settle
+      if (d.magnetDelay > 0.15) {
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.vx *= Math.pow(0.08, dt);
+        d.vy *= Math.pow(0.08, dt);
+      }
+
+      const dPlayer = dist(this.player.pos, d);
+      // Magnet pull
+      if (d.magnetDelay <= 0 && dPlayer < 140) {
+        const dir = norm(this.player.x - d.x, this.player.y - d.y);
+        const pull = 220 + (140 - dPlayer) * 3;
+        d.x += dir.x * pull * dt;
+        d.y += dir.y * pull * dt;
+      }
+
+      const pickR = d.kind === 'gear' ? 42 : 38;
+      if (dPlayer < pickR || (d.magnetDelay <= 0 && dPlayer < 28)) {
+        this.collectDrop(d);
         d.life = -1;
       }
     }
     this.drops = this.drops.filter((d) => d.life > 0);
+  }
+
+  private collectDrop(d: WorldDrop) {
+    if (!this.player) return;
+    if (d.kind === 'gear' && d.item) {
+      this.save.inventory.push(d.item);
+      this.pendingLoot = this.pendingLoot.filter((i) => i.id !== d.item!.id);
+      this.vfx.floatText(d.x, d.y, d.item.name, d.item.rarity === 'legendary' ? '#ffb347' : d.item.rarity === 'rare' ? '#4ea1ff' : '#e8e0d0', 0.95);
+      this.audio.loot(d.item.rarity);
+      persistSave(this.save);
+      this.ui.updateSave(this.save);
+    } else if (d.kind === 'gold') {
+      const amt = d.amount ?? 5;
+      this.runGold += amt;
+      this.vfx.floatText(d.x, d.y, `+${amt} ◈`, '#ffd700', 0.85);
+      this.audio.ui();
+    } else if (d.kind === 'potion') {
+      const amt = d.amount ?? 1;
+      this.save.potions += amt;
+      this.vfx.floatText(d.x, d.y, `+${amt} Potion`, '#e07090', 0.9);
+      this.audio.loot('rare');
+      persistSave(this.save);
+      this.ui.updateSave(this.save);
+    }
   }
 
   private draw() {
@@ -582,7 +694,6 @@ export class Game {
         });
       }
     } else {
-      // Clear canvas behind menus with atmospheric void
       const ctx = this.renderer.ctx;
       const w = this.renderer.w;
       const h = this.renderer.h;

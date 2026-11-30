@@ -1,6 +1,6 @@
-import { WEAPONS } from '../constants';
+import { WEAPONS, POTION_HEAL_FLAT, POTION_HEAL_FRAC } from '../constants';
 import type { Input } from '../engine/Input';
-import { angleTo, approach, clamp, len, norm, pointInArc } from '../engine/math';
+import { angleTo, approach, clamp, len, lerp, norm, pointInArc } from '../engine/math';
 import type { AudioManager } from '../audio/AudioManager';
 import type { CombatStats, ComboStage, Vec2, WeaponType } from '../types';
 import { Entity } from './Entity';
@@ -38,6 +38,10 @@ export class Player extends Entity {
   goldPickup = 0;
   abilityHitsLeft = 0;
   whirlT = 0;
+  /** True while player is steering — skips sticky friction */
+  private steering = false;
+  private moveSmooth: Vec2 = { x: 0, y: 0 };
+  potionCd = 0;
 
   constructor(x: number, y: number, stats: CombatStats, weapon: WeaponType) {
     super('player', x, y, 14, stats.maxHp);
@@ -64,6 +68,17 @@ export class Player extends Entity {
     return WEAPONS[this.weapon]!;
   }
 
+  usePotion(): { healed: number } | null {
+    if (this.dead || this.potionCd > 0) return null;
+    if (this.hp >= this.maxHp) return null;
+    const heal = Math.round(this.maxHp * POTION_HEAL_FRAC + POTION_HEAL_FLAT);
+    const before = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + heal);
+    this.potionCd = 0.55;
+    this.hitFlash = 0.08;
+    return { healed: this.hp - before };
+  }
+
   update(
     dt: number,
     input: Input,
@@ -80,6 +95,7 @@ export class Player extends Entity {
     this.comboWindow = Math.max(0, this.comboWindow - dt);
     this.parryWindow = Math.max(0, this.parryWindow - dt);
     this.counterReady = Math.max(0, this.counterReady - dt);
+    this.potionCd = Math.max(0, this.potionCd - dt);
     this.stateT = Math.max(0, this.stateT - dt);
 
     if (this.dead) return hits;
@@ -93,25 +109,27 @@ export class Player extends Entity {
     }
 
     if (this.state === 'stagger') {
+      this.steering = false;
       if (this.stateT <= 0) this.setState('idle');
       this.integrate(dt, blocked);
       return hits;
     }
 
     if (this.state === 'hurt') {
+      this.steering = false;
       if (this.stateT <= 0) this.setState('idle');
       this.integrate(dt, blocked);
       return hits;
     }
 
-    // Buffer inputs
+    // Buffer inputs (keep buffer across frames)
     if (input.attackPressed) this.inputBuffer = 'light';
     if (input.heavyPressed) this.inputBuffer = 'heavy';
     if (input.abilityPressed) this.inputBuffer = 'ability';
 
-    // Dodge
-    if (input.dodgePressed && this.state !== 'dodge' && this.stamina >= 18) {
-      if (!busyAttack || this.attackPhase === 'recovery') {
+    // Dodge — cancel recovery freely
+    if (input.dodgePressed && this.state !== 'dodge' && this.stamina >= 16) {
+      if (!busyAttack || this.attackPhase === 'recovery' || this.attackPhase === 'windup') {
         this.startDodge(input, audio);
         input.consumeDodge();
       }
@@ -121,7 +139,7 @@ export class Player extends Entity {
     if (input.blockHeld && !busyAttack && this.state !== 'dodge') {
       if (!this.blocking) {
         this.blocking = true;
-        this.parryWindow = 0.18;
+        this.parryWindow = 0.2;
         this.setState('block');
       }
     } else if (!input.blockHeld && this.blocking) {
@@ -139,36 +157,53 @@ export class Player extends Entity {
       input.consumeAttack();
     }
 
-    // Movement
+    // Movement — smoothed stick/keys
+    const rawLen = len(input.move.x, input.move.y);
+    const blend = 1 - Math.pow(0.0008, dt);
+    this.moveSmooth.x = lerp(this.moveSmooth.x, input.move.x, blend);
+    this.moveSmooth.y = lerp(this.moveSmooth.y, input.move.y, blend);
+    const smLen = len(this.moveSmooth.x, this.moveSmooth.y);
+
     if (this.state === 'dodge') {
+      this.steering = true;
       this.tickDodge(dt, blocked);
     } else if (!busyAttack || this.attackPhase === 'recovery') {
-      const moveMul = busyAttack ? 0.35 : this.blocking ? 0.45 : 1;
+      const moveMul = busyAttack ? 0.42 : this.blocking ? 0.5 : 1;
       const sp = this.stats.moveSpeed * moveMul;
-      if (len(input.move.x, input.move.y) > 0.1) {
-        this.facing = Math.atan2(input.move.y, input.move.x);
-        this.vx = approach(this.vx, input.move.x * sp, sp * 8 * dt);
-        this.vy = approach(this.vy, input.move.y * sp, sp * 8 * dt);
-        this.footT += dt * (sp / 40);
-        if (this.footT > 0.32) {
+      if (smLen > 0.08 || rawLen > 0.1) {
+        const mx = smLen > 0.01 ? this.moveSmooth.x / Math.max(smLen, 0.01) : input.move.x;
+        const my = smLen > 0.01 ? this.moveSmooth.y / Math.max(smLen, 0.01) : input.move.y;
+        const mag = clamp(Math.max(smLen, rawLen), 0, 1);
+        this.facing = Math.atan2(my, mx);
+        // Faster accel / soft stick feel
+        const rate = sp * (14 + mag * 6) * dt;
+        this.vx = approach(this.vx, mx * sp * mag, rate);
+        this.vy = approach(this.vy, my * sp * mag, rate);
+        this.steering = true;
+        this.footT += dt * (sp * mag / 38);
+        if (this.footT > 0.3) {
           this.footT = 0;
           audio.footstep();
         }
       } else {
-        this.vx = approach(this.vx, 0, sp * 10 * dt);
-        this.vy = approach(this.vy, 0, sp * 10 * dt);
+        this.steering = false;
+        const stop = sp * 18 * dt;
+        this.vx = approach(this.vx, 0, stop);
+        this.vy = approach(this.vy, 0, stop);
       }
       // Face nearest enemy when attacking intent
-      const nearest = this.nearestEnemy(enemies, 140);
+      const nearest = this.nearestEnemy(enemies, 150);
       if (nearest && (this.inputBuffer || busyAttack)) {
         this.facing = angleTo(this.pos, nearest.pos);
       }
+      this.integrate(dt, blocked);
     } else {
-      this.vx *= 0.85;
-      this.vy *= 0.85;
+      this.steering = false;
+      this.vx *= Math.pow(0.12, dt);
+      this.vy *= Math.pow(0.12, dt);
+      this.integrate(dt, blocked);
     }
 
-    this.integrate(dt, blocked);
     return hits;
   }
 
@@ -191,12 +226,11 @@ export class Player extends Entity {
   private startLight(audio: AudioManager) {
     const w = this.profile();
     const cost = w.staminaLight;
-    if (this.stamina < cost * 0.5) return;
+    if (this.stamina < cost * 0.4) return;
     if (this.comboWindow <= 0) this.comboIndex = 0;
     const stage = w.combo[Math.min(this.comboIndex, w.combo.length - 1)]!;
     this.stamina -= cost;
     this.currentStage = { ...stage };
-    // Apply attack speed
     const sp = this.stats.attackSpeed * w.speedMul;
     this.currentStage.windup /= sp;
     this.currentStage.active /= sp;
@@ -212,7 +246,7 @@ export class Player extends Entity {
 
   private startHeavy(audio: AudioManager) {
     const w = this.profile();
-    if (this.stamina < w.staminaHeavy * 0.6) return;
+    if (this.stamina < w.staminaHeavy * 0.5) return;
     this.stamina -= w.staminaHeavy;
     const stage = { ...w.heavy };
     const sp = this.stats.attackSpeed * w.speedMul;
@@ -232,7 +266,7 @@ export class Player extends Entity {
 
   private startAbility(audio: AudioManager) {
     const w = this.profile();
-    if (this.abilityCd > 0 || this.stamina < w.staminaAbility * 0.5) return;
+    if (this.abilityCd > 0 || this.stamina < w.staminaAbility * 0.45) return;
     this.stamina -= w.staminaAbility;
     this.abilityCd = w.abilityCooldown;
     this.attackKind = 'ability';
@@ -241,79 +275,77 @@ export class Player extends Entity {
     audio.swing(true);
 
     if (w.type === 'sword') {
-      // Whirlwind
       this.currentStage = {
-        damageMul: 0.85, windup: 0.1, active: 0.55, recovery: 0.25,
-        range: w.range + 10, arc: Math.PI * 2, knockback: 35, stagger: 14, hitstop: 0.03,
+        damageMul: 0.85, windup: 0.08, active: 0.55, recovery: 0.22,
+        range: w.range + 12, arc: Math.PI * 2, knockback: 35, stagger: 14, hitstop: 0.025,
       };
       this.whirlT = 0;
       this.attackPhase = 'windup';
-      this.attackTimer = 0.1;
-      this.attackTotal = 0.1;
+      this.attackTimer = 0.08;
+      this.attackTotal = 0.08;
     } else if (w.type === 'greatsword') {
-      // Ground Slam
       this.currentStage = {
-        damageMul: 2.4, windup: 0.35, active: 0.15, recovery: 0.45,
-        range: 95, arc: Math.PI * 2, knockback: 100, stagger: 60, hitstop: 0.12,
+        damageMul: 2.4, windup: 0.3, active: 0.16, recovery: 0.4,
+        range: 100, arc: Math.PI * 2, knockback: 100, stagger: 60, hitstop: 0.08,
       };
       this.attackPhase = 'windup';
-      this.attackTimer = 0.35;
-      this.attackTotal = 0.35;
+      this.attackTimer = 0.3;
+      this.attackTotal = 0.3;
     } else {
-      // Rapid Strikes — multi-hit
       this.abilityHitsLeft = 6;
       this.currentStage = {
-        damageMul: 0.7, windup: 0.05, active: 0.06, recovery: 0.05,
-        range: w.range + 6, arc: Math.PI * 0.7, knockback: 10, stagger: 6, hitstop: 0.02,
+        damageMul: 0.75, windup: 0.04, active: 0.06, recovery: 0.04,
+        range: w.range + 8, arc: Math.PI * 0.8, knockback: 10, stagger: 6, hitstop: 0.015,
       };
       this.attackPhase = 'windup';
-      this.attackTimer = 0.05;
-      this.attackTotal = 0.05;
+      this.attackTimer = 0.04;
+      this.attackTotal = 0.04;
     }
   }
 
   private startCounter(audio: AudioManager) {
     const w = this.profile();
     this.currentStage = {
-      damageMul: 2.2, windup: 0.05, active: 0.12, recovery: 0.22,
-      range: w.range + 8, arc: Math.PI * 0.9, knockback: 90, stagger: 55, hitstop: 0.1,
+      damageMul: 2.2, windup: 0.04, active: 0.14, recovery: 0.2,
+      range: w.range + 10, arc: Math.PI * 1.0, knockback: 90, stagger: 55, hitstop: 0.07,
     };
     this.attackKind = 'counter';
     this.blocking = false;
     this.counterReady = 0;
     this.setState('heavy');
     this.attackPhase = 'windup';
-    this.attackTimer = 0.05;
-    this.attackTotal = 0.05;
+    this.attackTimer = 0.04;
+    this.attackTotal = 0.04;
     this.hitTargets.clear();
     audio.swing(true);
   }
 
   private startDodge(input: Input, audio: AudioManager) {
-    this.stamina -= 18;
+    this.stamina -= 16;
     this.blocking = false;
     const d = len(input.move.x, input.move.y) > 0.1
       ? norm(input.move.x, input.move.y)
       : { x: Math.cos(this.facing), y: Math.sin(this.facing) };
     this.dodgeDir = d;
     this.facing = Math.atan2(d.y, d.x);
-    this.setState('dodge', 0.32);
-    this.dodgeIFrames = 0.18;
-    this.invuln = 0.18;
+    this.setState('dodge', 0.28);
+    this.dodgeIFrames = 0.2;
+    this.invuln = 0.2;
     this.attackPhase = 'none';
     this.comboWindow = 0;
+    this.currentStage = null;
     audio.dodge();
   }
 
   private tickDodge(dt: number, blocked: (x: number, y: number, r: number) => boolean) {
-    const speed = 320;
+    const speed = 340;
     this.vx = this.dodgeDir.x * speed;
     this.vy = this.dodgeDir.y * speed;
     this.integrate(dt, blocked);
     if (this.stateT <= 0) {
       this.setState('idle');
-      this.vx *= 0.3;
-      this.vy *= 0.3;
+      this.vx *= 0.45;
+      this.vy *= 0.45;
     }
   }
 
@@ -343,7 +375,6 @@ export class Player extends Entity {
     } else if (this.attackPhase === 'active') {
       hits.push(...this.resolveHits(enemies, audio));
 
-      // Rapid strikes chain
       if (this.attackKind === 'ability' && this.weapon === 'daggers' && this.attackTimer <= 0) {
         this.abilityHitsLeft -= 1;
         if (this.abilityHitsLeft > 0) {
@@ -354,7 +385,7 @@ export class Player extends Entity {
           audio.swing(false);
         } else {
           this.attackPhase = 'recovery';
-          this.attackTimer = 0.2;
+          this.attackTimer = 0.18;
         }
       } else if (this.attackTimer <= 0) {
         this.attackPhase = 'recovery';
@@ -362,21 +393,32 @@ export class Player extends Entity {
         this.attackTotal = stage.recovery;
       }
     } else if (this.attackPhase === 'recovery') {
-      // Cancel into dodge / buffered attack
-      if (this.inputBuffer === 'light' && this.attackKind === 'light') {
+      // Early combo cancel once halfway through recovery
+      const canCancel = this.attackTimer <= stage.recovery * 0.65;
+      if (canCancel && this.inputBuffer === 'light' && this.attackKind === 'light') {
         const w = this.profile();
         if (this.comboIndex < w.combo.length - 1) {
           this.comboIndex += 1;
-          this.comboWindow = 0.35;
+          this.comboWindow = 0.4;
           this.inputBuffer = null;
           this.startLight(audio);
           return hits;
         }
       }
+      if (canCancel && this.inputBuffer === 'heavy') {
+        this.inputBuffer = null;
+        this.startHeavy(audio);
+        return hits;
+      }
+      if (canCancel && this.inputBuffer === 'ability') {
+        this.inputBuffer = null;
+        this.startAbility(audio);
+        return hits;
+      }
       if (this.attackTimer <= 0) {
         if (this.attackKind === 'light') {
           this.comboIndex = Math.min(this.comboIndex + 1, this.profile().combo.length);
-          this.comboWindow = 0.32;
+          this.comboWindow = 0.4;
           if (this.comboIndex >= this.profile().combo.length) this.comboIndex = 0;
         } else {
           this.comboIndex = 0;
@@ -384,10 +426,6 @@ export class Player extends Entity {
         }
         this.attackPhase = 'none';
         this.setState('idle');
-        // Consume leftover buffer
-        if (this.inputBuffer) {
-          // will be picked next frame
-        }
       }
     }
 
@@ -407,7 +445,6 @@ export class Player extends Entity {
         this.x, this.y, this.facing, stage.range, stage.arc,
         e.x, e.y, e.radius,
       );
-      // Ground slam / whirlwind full circle already handled via arc
       if (!inRange) continue;
       this.hitTargets.add(e.id);
 
@@ -421,7 +458,6 @@ export class Player extends Entity {
       };
       const stagger = stage.stagger + this.stats.damage * 0.15 + (this.weapon === 'greatsword' ? 12 : 0);
 
-      // Life steal
       if (this.stats.lifeSteal > 0) {
         const heal = Math.round(dmg * this.stats.lifeSteal);
         this.hp = Math.min(this.maxHp, this.hp + heal);
@@ -434,7 +470,7 @@ export class Player extends Entity {
         crit,
         knock,
         stagger,
-        hitstop: stage.hitstop * (crit ? 1.4 : 1) * (this.attackKind === 'heavy' ? 1.3 : 1),
+        hitstop: stage.hitstop * (crit ? 1.3 : 1) * (this.attackKind === 'heavy' ? 1.2 : 1),
         kind: this.attackKind,
       });
     }
@@ -485,8 +521,8 @@ export class Player extends Entity {
 
     const res = this.applyDamage(damage, knock, stagger);
     if (!res.killed && res.dealt > 0) {
-      this.setState('hurt', 0.22);
-      this.invuln = Math.max(this.invuln, 0.35);
+      this.setState('hurt', 0.18);
+      this.invuln = Math.max(this.invuln, 0.32);
       audio.hit(false, false);
     }
     if (res.killed) audio.death();
@@ -511,11 +547,13 @@ export class Player extends Entity {
     const nx = this.x + this.vx * dt;
     const ny = this.y + this.vy * dt;
     if (!blocked(nx, this.y, this.radius)) this.x = nx;
-    else this.vx = 0;
+    else this.vx *= 0.2;
     if (!blocked(this.x, ny, this.radius)) this.y = ny;
-    else this.vy = 0;
-    // Friction on knockback
-    this.vx *= Math.pow(0.05, dt);
-    this.vy *= Math.pow(0.05, dt);
+    else this.vy *= 0.2;
+    // Only bleed velocity when not actively steering (knockback / idle slide)
+    if (!this.steering) {
+      this.vx *= Math.pow(0.015, dt);
+      this.vy *= Math.pow(0.015, dt);
+    }
   }
 }
