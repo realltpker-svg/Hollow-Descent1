@@ -28,7 +28,7 @@ export function computeStats(save: SaveData): CombatStats & Attributes {
   const maxHp = Math.round(100 + attr.vitality * 18 + (bonus.maxHp ?? 0));
   const maxStamina = Math.round(80 + attr.endurance * 10 + (bonus.maxStamina ?? 0));
   const staminaRegen = 18 + attr.endurance * 1.4 + (bonus.staminaRegen ?? 0);
-  const moveSpeed = 115 + attr.endurance * 1.5 + (bonus.moveSpeed ?? 0);
+  const moveSpeed = 128 + attr.endurance * 1.8 + (bonus.moveSpeed ?? 0);
 
   return {
     ...attr,

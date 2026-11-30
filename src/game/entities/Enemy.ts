@@ -179,14 +179,14 @@ export class Enemy extends Entity {
       this.vy = (away.y * 0.4 + side.y) * this.speed * 1.8;
     }
 
-    if (d > this.attackRange * 0.85) {
+    if (d > this.attackRange * 0.9) {
       const dir = norm(player.x - this.x, player.y - this.y);
       const sp = this.speed * (this.type === 'assassin' ? 1.15 : 1);
-      this.vx = approach(this.vx, dir.x * sp, sp * 6 * dt);
-      this.vy = approach(this.vy, dir.y * sp, sp * 6 * dt);
+      this.vx = approach(this.vx, dir.x * sp, sp * 8 * dt);
+      this.vy = approach(this.vy, dir.y * sp, sp * 8 * dt);
     } else {
-      this.vx = approach(this.vx, 0, this.speed * 8 * dt);
-      this.vy = approach(this.vy, 0, this.speed * 8 * dt);
+      this.vx = approach(this.vx, 0, this.speed * 10 * dt);
+      this.vy = approach(this.vy, 0, this.speed * 10 * dt);
       if (this.attackCd <= 0) this.beginAttack(player, audio);
     }
 
@@ -334,8 +334,8 @@ export class Enemy extends Entity {
         sy += ((this.y - o.y) / d) * push;
       }
     }
-    this.vx += sx * 40;
-    this.vy += sy * 40;
+    this.vx += sx * 28;
+    this.vy += sy * 28;
   }
 
   private integrate(dt: number, blocked: (x: number, y: number, r: number) => boolean) {

@@ -22,6 +22,7 @@ export interface UICallbacks {
   onSettings: (key: 'music' | 'ambience' | 'sfx', value: number) => void;
   onToggle: (key: 'shake' | 'damageNumbers', value: boolean) => void;
   onResetSave: () => void;
+  onUsePotion: () => void;
 }
 
 export class UI {
@@ -107,10 +108,18 @@ export class UI {
         <div class="bar hp"><div style="width:${hpPct * 100}%"></div></div>
         <div class="bar stamina"><div style="width:${stPct * 100}%"></div></div>
         <div class="ability-cd"><div style="width:${(1 - Math.min(1, cdPct)) * 100}%"></div><span>${w.abilityName}</span></div>
+        <button class="potion-btn" id="hud-potion" title="Health Potion (H)">
+          <span class="potion-icon"></span>
+          <span class="potion-count">×${this.save.potions ?? 0}</span>
+        </button>
       </div>
       <button class="hud-pause" id="hud-pause">☰</button>
     `;
     this.hud.querySelector('#hud-pause')?.addEventListener('click', () => this.callbacks.onNavigate('paused'));
+    this.hud.querySelector('#hud-potion')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onUsePotion();
+    });
   }
 
   private shell(title: string, body: string, back?: GameScreen) {
@@ -154,11 +163,12 @@ export class UI {
         <div class="menu-meta">
           <span>Lvl ${this.save.level}</span>
           <span>◈ ${this.save.gold}</span>
-          <span>Difficulty ${this.save.maxDifficulty}</span>
+          <span>♥ ${this.save.potions ?? 0} potions</span>
+          <span>Depth ${this.save.maxDifficulty}</span>
           <span>Boss Kills ${this.save.bossKills}</span>
         </div>
         <div class="controls-hint">
-          Move: WASD / Joystick · Attack: J/Z · Heavy: K/X · Dodge: L/Shift · Block: B/Ctrl · Ability: I/C
+          Move: WASD · Attack: J/Z · Heavy: K/X · Dodge: Shift · Block: B · Ability: I/C · Potion: H · Chest: E
         </div>
       </div>`;
     this.bindNav();
@@ -238,10 +248,11 @@ export class UI {
     }).join('');
 
     this.shell('Inventory', `
+      <div class="potion-inv muted">Health Potions: <strong style="color:#e07090">×${this.save.potions ?? 0}</strong> · Use in-run with <kbd>H</kbd></div>
       <div class="inv-grid">
         <div class="eq-panel">${eq}</div>
         <div class="inv-list">
-          ${items.length === 0 ? '<div class="muted">No items yet. Descend and claim loot.</div>' : ''}
+          ${items.length === 0 ? '<div class="muted">No gear yet. Kill enemies — loot magnetizes to you.</div>' : ''}
           ${items.map((it) => `
             <button class="inv-item ${this.selectedItemId === it.id ? 'selected' : ''}" data-item="${it.id}" style="border-color:${RARITY_COLOR[it.rarity]}">
               <span style="color:${RARITY_COLOR[it.rarity]}">${it.name}</span>

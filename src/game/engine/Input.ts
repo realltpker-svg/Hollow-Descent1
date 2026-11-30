@@ -12,11 +12,14 @@ export class Input {
   abilityPressed = false;
   pausePressed = false;
   interactPressed = false;
+  potionPressed = false;
 
   private attackBuf = 0;
   private heavyBuf = 0;
   private dodgeBuf = 0;
   private abilityBuf = 0;
+  private potionBuf = 0;
+  private moveSmoothed: Vec2 = { x: 0, y: 0 };
 
   // Touch
   private pointers = new Map<number, { x: number; y: number; role: 'move' | 'action' | 'none' }>();
@@ -57,11 +60,12 @@ export class Input {
     window.addEventListener('keydown', (e) => {
       this.keys.add(e.code);
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
-      if (e.code === 'KeyJ' || e.code === 'KeyZ') this.attackBuf = 0.18;
-      if (e.code === 'KeyK' || e.code === 'KeyX') this.heavyBuf = 0.18;
-      if (e.code === 'KeyL' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.dodgeBuf = 0.18;
-      if (e.code === 'KeyI' || e.code === 'KeyC') this.abilityBuf = 0.18;
+      if (e.code === 'KeyJ' || e.code === 'KeyZ') this.attackBuf = 0.2;
+      if (e.code === 'KeyK' || e.code === 'KeyX') this.heavyBuf = 0.2;
+      if (e.code === 'KeyL' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.dodgeBuf = 0.2;
+      if (e.code === 'KeyI' || e.code === 'KeyC') this.abilityBuf = 0.2;
       if (e.code === 'KeyE') this.interactPressed = true;
+      if (e.code === 'KeyH' || e.code === 'Digit1') this.potionBuf = 0.2;
       if (e.code === 'Escape' || e.code === 'KeyP') this.pausePressed = true;
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -148,12 +152,14 @@ export class Input {
     const dodge = { x: -70, y: 10 };
     const ability = { x: 70, y: 10 };
     const block = { x: 0, y: 70 };
+    const potion = { x: -70, y: 70 };
     const hits = [
-      { n: 'attack', b: attack, r: 36 },
-      { n: 'heavy', b: heavy, r: 30 },
-      { n: 'dodge', b: dodge, r: 30 },
-      { n: 'ability', b: ability, r: 30 },
-      { n: 'block', b: block, r: 30 },
+      { n: 'attack', b: attack, r: 38 },
+      { n: 'heavy', b: heavy, r: 32 },
+      { n: 'dodge', b: dodge, r: 32 },
+      { n: 'ability', b: ability, r: 32 },
+      { n: 'block', b: block, r: 32 },
+      { n: 'potion', b: potion, r: 30 },
     ];
     let best: string | null = null;
     let bestD = 9999;
@@ -164,12 +170,13 @@ export class Input {
         best = h.n;
       }
     }
-    if (best === 'attack') this.attackBuf = 0.2;
-    else if (best === 'heavy') this.heavyBuf = 0.2;
-    else if (best === 'dodge') this.dodgeBuf = 0.2;
-    else if (best === 'ability') this.abilityBuf = 0.2;
+    if (best === 'attack') this.attackBuf = 0.22;
+    else if (best === 'heavy') this.heavyBuf = 0.22;
+    else if (best === 'dodge') this.dodgeBuf = 0.22;
+    else if (best === 'ability') this.abilityBuf = 0.22;
     else if (best === 'block') this.blockHeld = true;
-    else if (p.x > this.w * 0.55) this.attackBuf = 0.2; // fallback tap = attack
+    else if (best === 'potion') this.potionBuf = 0.22;
+    else if (p.x > this.w * 0.55) this.attackBuf = 0.22; // fallback tap = attack
   }
 
   private resolveActionHold(p: Vec2) {
@@ -212,8 +219,16 @@ export class Input {
       mx /= mlen;
       my /= mlen;
     }
-    this.move.x = mx;
-    this.move.y = my;
+    // Soft stick / key ramp so direction changes feel less snappy
+    const blend = 1 - Math.pow(0.0004, dt);
+    this.moveSmoothed.x += (mx - this.moveSmoothed.x) * blend;
+    this.moveSmoothed.y += (my - this.moveSmoothed.y) * blend;
+    if (Math.hypot(this.moveSmoothed.x, this.moveSmoothed.y) < 0.04 && mlen < 0.05) {
+      this.moveSmoothed.x = 0;
+      this.moveSmoothed.y = 0;
+    }
+    this.move.x = this.moveSmoothed.x;
+    this.move.y = this.moveSmoothed.y;
     if (mlen > 0.15) {
       this.aim.x = mx;
       this.aim.y = my;
@@ -225,16 +240,19 @@ export class Input {
     this.heavyPressed = this.heavyBuf > 0;
     this.dodgePressed = this.dodgeBuf > 0;
     this.abilityPressed = this.abilityBuf > 0;
+    this.potionPressed = this.potionBuf > 0;
     this.attackBuf = Math.max(0, this.attackBuf - dt);
     this.heavyBuf = Math.max(0, this.heavyBuf - dt);
     this.dodgeBuf = Math.max(0, this.dodgeBuf - dt);
     this.abilityBuf = Math.max(0, this.abilityBuf - dt);
+    this.potionBuf = Math.max(0, this.potionBuf - dt);
   }
 
   consumeAttack() { this.attackBuf = 0; this.attackPressed = false; }
   consumeHeavy() { this.heavyBuf = 0; this.heavyPressed = false; }
   consumeDodge() { this.dodgeBuf = 0; this.dodgePressed = false; }
   consumeAbility() { this.abilityBuf = 0; this.abilityPressed = false; }
+  consumePotion() { this.potionBuf = 0; this.potionPressed = false; }
   consumePause() { const v = this.pausePressed; this.pausePressed = false; return v; }
   consumeInteract() { const v = this.interactPressed; this.interactPressed = false; return v; }
 
@@ -248,6 +266,7 @@ export class Input {
       dodge: { x: padCX - 70, y: padCY + 10, r: 28 },
       ability: { x: padCX + 70, y: padCY + 10, r: 28 },
       block: { x: padCX, y: padCY + 70, r: 28 },
+      potion: { x: padCX - 70, y: padCY + 70, r: 26 },
       joy: {
         x: 90 + this.safeLeft,
         y: this.h - 100 - this.safeBottom,

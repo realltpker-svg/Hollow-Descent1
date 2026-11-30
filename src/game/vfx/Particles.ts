@@ -155,7 +155,8 @@ export class VFX {
   }
 
   addHitstop(t: number) {
-    this.hitstop = Math.max(this.hitstop, t);
+    // Cap so multi-hit combos don't lock the whole fight
+    this.hitstop = Math.min(0.09, Math.max(this.hitstop, t));
   }
 
   torchEmber(x: number, y: number) {

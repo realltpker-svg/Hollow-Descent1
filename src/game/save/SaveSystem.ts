@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, SAVE_KEY, SAVE_VERSION } from '../constants';
+import { DEFAULT_SETTINGS, SAVE_KEY, SAVE_VERSION, START_POTIONS } from '../constants';
 import type { Attributes, ItemDef, SaveData, Settings } from '../types';
 
 export function defaultAttributes(): Attributes {
@@ -17,6 +17,7 @@ export function createNewSave(): SaveData {
     scraps: 10,
     inventory: [],
     equipped: { weapon: null, helmet: null, body: null, boots: null },
+    potions: START_POTIONS,
     maxDifficulty: 1,
     bossKills: 0,
     bestTimeMs: 0,
@@ -26,16 +27,34 @@ export function createNewSave(): SaveData {
   };
 }
 
+function migrate(data: SaveData): SaveData {
+  if (data.version < 2) {
+    // Deep upgrade: everyone on v1 gets a fresh flask pack
+    data.potions = START_POTIONS;
+    data.version = 2;
+  }
+  if (typeof data.potions !== 'number' || Number.isNaN(data.potions)) {
+    data.potions = START_POTIONS;
+  }
+  data.potions = Math.max(0, Math.floor(data.potions));
+  data.version = SAVE_VERSION;
+  return data;
+}
+
 export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return createNewSave();
-    const data = JSON.parse(raw) as SaveData;
-    if (!data || data.version !== SAVE_VERSION) return createNewSave();
+    const parsed = JSON.parse(raw) as SaveData;
+    if (!parsed || typeof parsed.version !== 'number') return createNewSave();
+    // Accept v1 → migrate; reject unknown future formats by soft-resetting missing fields
+    let data = parsed;
     data.settings = { ...DEFAULT_SETTINGS, ...data.settings };
     data.attributes = { ...defaultAttributes(), ...data.attributes };
     data.inventory = Array.isArray(data.inventory) ? data.inventory : [];
     data.equipped = { weapon: null, helmet: null, body: null, boots: null, ...data.equipped };
+    data = migrate(data);
+    persistSave(data);
     return data;
   } catch {
     return createNewSave();
